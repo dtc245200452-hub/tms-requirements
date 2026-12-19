@@ -4,10 +4,16 @@ param(
     [string]$Repo = "tms-requirements"
 )
 
-$ErrorActionPreference = "Stop"
+# Ép UTF-8 cho toàn bộ pipeline giao tiếp với gh.exe trên Windows PowerShell 5.1
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8NoBom
+[Console]::InputEncoding  = $utf8NoBom
+$OutputEncoding = $utf8NoBom
+
+$ErrorActionPreference = "Continue"
 
 Write-Host "=== Kiểm tra xác thực GitHub CLI ===" -ForegroundColor Cyan
-gh auth status 2>$null
+gh auth status 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "LỖI: Bạn chưa đăng nhập gh CLI." -ForegroundColor Red
     Write-Host "Hãy chạy lệnh sau rồi chạy lại script:" -ForegroundColor Yellow
@@ -18,13 +24,16 @@ if ($LASTEXITCODE -ne 0) {
 $FullRepo = "$Owner/$Repo"
 
 Write-Host "=== 1. Tạo hoặc kiểm tra Repository $FullRepo ===" -ForegroundColor Cyan
-gh repo view $FullRepo 2>$null
+gh repo view $FullRepo 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
+    $ErrorActionPreference = "Stop"
     gh repo create $FullRepo --public --description "Quản lý yêu cầu cho dự án Hệ thống Quản lý Đào tạo (TMS) — ICTU" --source . --remote origin --push
 } else {
+    $ErrorActionPreference = "Stop"
     Write-Host "Repository $FullRepo đã tồn tại. Đang đẩy code lên nhánh main..." -ForegroundColor Yellow
     git push -u origin main
 }
+$ErrorActionPreference = "Stop"
 
 Write-Host "=== 2. Tạo bộ 21 Labels theo Bảng 5.5 ===" -ForegroundColor Cyan
 $labels = @(
@@ -71,8 +80,10 @@ $existingMilestones = gh api "repos/$FullRepo/milestones?state=all" | ConvertFro
 foreach ($ms in $milestones) {
     $found = $existingMilestones | Where-Object { $_.title -eq $ms.title }
     if (-not $found) {
-        $payload = $ms | ConvertTo-Json -Compress
-        $payload | gh api "repos/$FullRepo/milestones" --method POST --input - | Out-Null
+        $tmpJson = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($tmpJson, ($ms | ConvertTo-Json -Compress), $utf8NoBom)
+        gh api "repos/$FullRepo/milestones" --method POST --input $tmpJson | Out-Null
+        Remove-Item $tmpJson -Force
     }
 }
 Write-Host "Đã tạo 3 milestones." -ForegroundColor Green
@@ -80,10 +91,21 @@ Write-Host "Đã tạo 3 milestones." -ForegroundColor Green
 function New-TmsIssue {
     param([string]$Title, [string]$Body, [string[]]$IssueLabels, [string]$Milestone)
     $labelArg = ($IssueLabels -join ",")
-    $url = gh issue create --repo $FullRepo --title $Title --body $Body --label $labelArg --milestone $Milestone
+    $tmpBody = [System.IO.Path]::GetTempFileName()
+    [System.IO.File]::WriteAllText($tmpBody, $Body, $utf8NoBom)
+    $url = gh issue create --repo $FullRepo --title $Title --body-file $tmpBody --label $labelArg --milestone $Milestone
+    Remove-Item $tmpBody -Force
     $num = [int]($url -split "/")[-1]
     Write-Host "  + Tạo Issue #$num : $Title" -ForegroundColor Gray
     return $num
+}
+
+function Set-TmsIssueBody {
+    param([int]$Number, [string]$Body)
+    $tmpBody = [System.IO.Path]::GetTempFileName()
+    [System.IO.File]::WriteAllText($tmpBody, $Body, $utf8NoBom)
+    gh issue edit $Number --repo $FullRepo --body-file $tmpBody | Out-Null
+    Remove-Item $tmpBody -Force
 }
 
 Write-Host "=== 4. Tạo 11 Issues (2 NEED, 3 FEAT, 4 UC, 2 SUPL) ===" -ForegroundColor Cyan
@@ -93,7 +115,7 @@ $n1 = New-TmsIssue -Title "[NEED-01] Tự động hóa đăng ký môn học" -M
 Giảm thời gian xử lý đăng ký môn học từ 5 ngày xuống dưới 1 ngày; giảm tỉ lệ sai sót từ 3% xuống dưới 0.1%.
 
 ## Các FEAT liên quan (Task List)
-(Sẽ cập nhật liên kết tự động sau khi tạo FEAT)
+(Đang cập nhật liên kết...)
 "@
 
 $n2 = New-TmsIssue -Title "[NEED-02] Minh bạch thông tin đào tạo" -Milestone "Phase 2 — Enhanced" -IssueLabels @("NEED-02","P1-High","needs-analysis") -Body @"
@@ -101,7 +123,7 @@ $n2 = New-TmsIssue -Title "[NEED-02] Minh bạch thông tin đào tạo" -Milest
 Cho phép sinh viên, giảng viên và phụ huynh tra cứu chương trình đào tạo, lịch học và tiến độ tích lũy tín chỉ theo thời gian thực.
 
 ## Các FEAT liên quan (Task List)
-(Sẽ cập nhật liên kết tự động sau khi tạo FEAT)
+(Đang cập nhật liên kết...)
 "@
 
 $f1 = New-TmsIssue -Title "[FEAT] FEAT-01: Đăng ký môn học trực tuyến" -Milestone "Phase 1 — MVP" -IssueLabels @("feature","NEED-01","P0-Critical","ready-for-dev") -Body @"
@@ -262,24 +284,24 @@ Reliability (FURPS-R)
 "@
 
 Write-Host "=== 5. Cập nhật Task List Traceability trên Epic NEED & FEAT ===" -ForegroundColor Cyan
-gh issue edit $n1 --repo $FullRepo --body @"
+Set-TmsIssueBody -Number $n1 -Body @"
 ## Mô tả NEED
 Giảm thời gian xử lý đăng ký môn học từ 5 ngày xuống dưới 1 ngày; giảm tỉ lệ sai sót từ 3% xuống dưới 0.1%.
 
 ## Các FEAT liên quan (Task List)
 - [ ] #$f1 FEAT-01: Đăng ký môn học trực tuyến
 - [ ] #$f2 FEAT-02: Xếp thời khóa biểu tự động
-"@ | Out-Null
+"@
 
-gh issue edit $n2 --repo $FullRepo --body @"
+Set-TmsIssueBody -Number $n2 -Body @"
 ## Mô tả NEED
 Cho phép sinh viên, giảng viên và phụ huynh tra cứu chương trình đào tạo, lịch học và tiến độ tích lũy tín chỉ theo thời gian thực.
 
 ## Các FEAT liên quan (Task List)
 - [ ] #$f3 FEAT-03: Tra cứu chương trình đào tạo
-"@ | Out-Null
+"@
 
-gh issue edit $f1 --repo $FullRepo --body @"
+Set-TmsIssueBody -Number $f1 -Body @"
 ## NEED liên quan
 - NEED ID: NEED-01 (#$n1)
 
@@ -292,9 +314,9 @@ gh issue edit $f1 --repo $FullRepo --body @"
 
 ## Phân loại Kano
 Performance — càng mượt, càng nhanh, sinh viên càng hài lòng.
-"@ | Out-Null
+"@
 
-gh issue edit $f2 --repo $FullRepo --body @"
+Set-TmsIssueBody -Number $f2 -Body @"
 ## NEED liên quan
 - NEED ID: NEED-01 (#$n1)
 
@@ -303,45 +325,38 @@ gh issue edit $f2 --repo $FullRepo --body @"
 
 ## Phân loại Kano
 Performance
-"@ | Out-Null
+"@
 
-Write-Host "=== 6. Tạo GitHub Project Kanban 6 cột ===" -ForegroundColor Cyan
-$projJson = gh project create --owner $Owner --title "TMS — Requirement Tracker" --format json | ConvertFrom-Json
-$projNum = $projJson.number
-$projId = $projJson.id
-Write-Host "Đã tạo Project #$projNum ($projId)" -ForegroundColor Green
+Write-Host "=== 6. Thiết lập GitHub Project Kanban 6 cột ===" -ForegroundColor Cyan
+$projList = gh project list --owner $Owner --format json | ConvertFrom-Json
+$existingProj = $projList.projects | Where-Object { $_.title -eq "TMS — Requirement Tracker" } | Select-Object -First 1
+if ($existingProj) {
+    $projNum = $existingProj.number
+    $projId  = $existingProj.id
+    Write-Host "Sử dụng Project #$projNum ($projId)" -ForegroundColor Yellow
+} else {
+    $projJson = gh project create --owner $Owner --title "TMS — Requirement Tracker" --format json | ConvertFrom-Json
+    $projNum = $projJson.number
+    $projId  = $projJson.id
+    Write-Host "Đã tạo Project #$projNum ($projId)" -ForegroundColor Green
+}
 
-# Liên kết Project với Repository
-gh project link $projNum --owner $Owner --repo $FullRepo | Out-Null
+gh project link $projNum --owner $Owner --repo $FullRepo 2>&1 | Out-Null
 
-# Cấu hình 6 cột Status qua GraphQL
 $fieldsJson = gh project field-list $projNum --owner $Owner --format json | ConvertFrom-Json
 $statusField = $fieldsJson.fields | Where-Object { $_.name -eq "Status" }
 $statusFieldId = $statusField.id
 
-$colMutation = @'
-mutation($fieldId: ID!) {
-  updateProjectV2Field(input: {
-    fieldId: $fieldId,
-    singleSelectOptions: [
-      { name: "Backlog",        color: GRAY,   description: "Chưa được ưu tiên cho sprint hiện tại" },
-      { name: "In Analysis",    color: PURPLE, description: "BA đang phân tích" },
-      { name: "Specified",      color: BLUE,   description: "Đã có acceptance criteria, sẵn sàng cho Dev" },
-      { name: "In Development", color: YELLOW, description: "Developer đang code" },
-      { name: "In Review",      color: ORANGE, description: "QA đang test / PR đang review" },
-      { name: "Done",           color: GREEN,  description: "Đã hoàn thành, đã merge và verify" }
-    ]
-  }) {
-    projectV2Field {
-      ... on ProjectV2SingleSelectField {
-        id
-        options { id name }
-      }
-    }
-  }
-}
-'@
-$updatedField = gh api graphql -f query="$colMutation" -f fieldId="$statusFieldId" | ConvertFrom-Json
+$gqlPayload = @{
+    query = 'mutation($fieldId: ID!) { updateProjectV2Field(input: { fieldId: $fieldId, singleSelectOptions: [ { name: "Backlog", color: GRAY, description: "Chưa được ưu tiên cho sprint hiện tại" }, { name: "In Analysis", color: PURPLE, description: "BA đang phân tích" }, { name: "Specified", color: BLUE, description: "Đã có acceptance criteria, sẵn sàng cho Dev" }, { name: "In Development", color: YELLOW, description: "Developer đang code" }, { name: "In Review", color: ORANGE, description: "QA đang test / PR đang review" }, { name: "Done", color: GREEN, description: "Đã hoàn thành, đã merge và verify" } ] }) { projectV2Field { ... on ProjectV2SingleSelectField { id options { id name } } } } }'
+    variables = @{ fieldId = $statusFieldId }
+} | ConvertTo-Json -Depth 5 -Compress
+
+$tmpGql = [System.IO.Path]::GetTempFileName()
+[System.IO.File]::WriteAllText($tmpGql, $gqlPayload, $utf8NoBom)
+$updatedField = gh api graphql --input $tmpGql | ConvertFrom-Json
+Remove-Item $tmpGql -Force
+
 $optMap = @{}
 foreach ($opt in $updatedField.data.updateProjectV2Field.projectV2Field.options) {
     $optMap[$opt.name] = $opt.id
@@ -374,6 +389,3 @@ Write-Host ""
 Write-Host "HOÀN TẤT THIẾT LẬP GITHUB RM CHO TMS!" -ForegroundColor Green
 Write-Host "URL Repo   : https://github.com/$FullRepo" -ForegroundColor White
 Write-Host "URL Project: https://github.com/users/$Owner/projects/$projNum" -ForegroundColor White
-Write-Host ""
-Write-Host "Lưu ý cuối (10 giây trên giao diện Web GitHub Projects):" -ForegroundColor Yellow
-Write-Host "  Vào tab Workflows trong Project -> Bật 'Auto-add to project' (filter: label:use-case -> cột Backlog) và 'Item closed -> Move to Done'." -ForegroundColor Yellow
